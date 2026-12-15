@@ -309,7 +309,7 @@ class BeamGroup:
         return cum_logprob / (num_tokens**self.length_penalty)
 
     def finalize(self) -> List[BeamResult]:
-        """Materialize the top beam_width sequences, best score first."""
+        """Materialize the top num_return sequences, best score first."""
         assert self.state == BeamGroupState.FINISHED
         if self.device_history:
             assert self._device_final_tokens is not None
@@ -326,7 +326,7 @@ class BeamGroup:
                 for tokens, cum_logprob in zip(token_rows, cum_logprobs)
             ]
             results.sort(key=lambda r: r.beam_score, reverse=True)
-            return results[: self.beam_width]
+            return results[: self.num_return]
 
         results = [
             BeamResult(
@@ -338,4 +338,4 @@ class BeamGroup:
             for beam in self.completed
         ]
         results.sort(key=lambda r: r.beam_score, reverse=True)
-        return results[: self.beam_width]
+        return results[: self.num_return]

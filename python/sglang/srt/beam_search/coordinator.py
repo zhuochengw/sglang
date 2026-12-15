@@ -213,7 +213,24 @@ class BeamCoordinator(msgspec.Struct, kw_only=True):
         if user_params.min_new_tokens > 0:
             return "Beam search does not support min_new_tokens yet."
         if user_params.n > beam_width:
-            return f"n ({user_params.n}) cannot exceed beam_width ({beam_width})."
+            # A fixed-length group may return more sequences than the search
+            # width: the terminal step expands beam_width rows over the
+            # vocabulary, so up to beam_width * vocab_size candidates exist.
+            # That is the per-level schedule -- a narrow intermediate beam with
+            # a wide final expansion, e.g. [400, 400, 10000].
+            fixed_length = user_params.ignore_eos or self.trie_constraint is not None
+            if not fixed_length:
+                return (
+                    f"n ({user_params.n}) cannot exceed beam_width "
+                    f"({beam_width}) unless the group is fixed length "
+                    f"(ignore_eos or a trie)."
+                )
+            pool = beam_width * self.model_config.vocab_size
+            if user_params.n > pool:
+                return (
+                    f"n ({user_params.n}) exceeds the terminal candidate pool "
+                    f"({beam_width} x {self.model_config.vocab_size} = {pool})."
+                )
         if (
             self.trie_constraint is None
             and 2 * beam_width > self.model_config.vocab_size
@@ -520,9 +537,14 @@ class BeamCoordinator(msgspec.Struct, kw_only=True):
         k = group.beam_width
         if group.next_step_is_final():
             # parent_idx is None on a final step: every selection finishes, so
-            # no row moves onto another's slots.
+            # no row moves onto another's slots. The terminal step may emit more
+            # candidates than the search width (per-level schedule), so size it
+            # by num_return when that is wider.
             fsel = select_final_topk(
-                group.frontier_cum_logprobs, top_logprobs, top_tokens, k
+                group.frontier_cum_logprobs,
+                top_logprobs,
+                top_tokens,
+                max(k, group.num_return),
             )
             group.advance_final_frontier(fsel, tick)
             return fsel.tokens, None
@@ -608,7 +630,13 @@ class BeamCoordinator(msgspec.Struct, kw_only=True):
             # Length placeholder only; the DAG owns history and member rows
             # have no host state.
             group.leader.output_ids.append(0)
-        self._stash_next_tokens(rows, next_tokens)
+            self._stash_next_tokens(rows, next_tokens)
+        else:
+            # Final step: the group finishes, so only the row-aligned prefix is
+            # a valid relay input. A per-level schedule makes the terminal
+            # selection wider than the row count (n > beam_width); the extra
+            # candidates are outputs, not rows.
+            self._stash_next_tokens(rows, next_tokens[: group.beam_width])
 
     def _reclaim_orphans(
         self, group: BeamGroup, up_to_tick: Optional[int] = None
